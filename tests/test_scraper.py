@@ -22,6 +22,19 @@ class CliTests(unittest.TestCase):
                     parse_args(argv)
                 self.assertEqual(raised.exception.code, 2)
 
+    def test_rejects_reserved_routes_case_insensitively(self):
+        for handle in (
+            "@HoMe", "explore", "NOTIFICATIONS", "messages", "search", "settings",
+            "@I", "compose", "login", "logout", "signup", "tos", "privacy", "jobs",
+        ):
+            stderr = io.StringIO()
+            with self.subTest(handle=handle), contextlib.redirect_stderr(stderr):
+                with self.assertRaises(SystemExit) as raised:
+                    parse_args([handle])
+                self.assertEqual(raised.exception.code, 2)
+                self.assertIn("is a reserved X route; provide a profile handle", stderr.getvalue())
+        self.assertEqual(parse_args(["@HomeTeam"]).handle, "HomeTeam")
+
     def test_connection_failure_is_nonzero(self):
         with patch("main.export_profile", side_effect=Error("connection refused")):
             with self.assertLogs("main", level="ERROR") as logs:

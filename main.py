@@ -14,6 +14,13 @@ from playwright.async_api import Error, Page, TimeoutError, async_playwright
 LOG = logging.getLogger(__name__)
 CDP_ENDPOINT = "http://127.0.0.1:9222"
 CATEGORIES = {"posts": "", "replies": "/with_replies", "highlights": "/highlights", "likes": "/likes"}
+RESERVED_ROUTES = frozenset(
+    {
+        "about", "account", "compose", "download", "explore", "hashtag", "help", "home",
+        "i", "intent", "jobs", "login", "logout", "messages", "notifications", "privacy",
+        "search", "settings", "share", "signup", "tos",
+    }
+)
 TIMEOUT_MS = 15_000
 CARD_SELECTOR = 'article[data-testid="tweet"]'
 STATUS_PATH = re.compile(r"/[a-zA-Z0-9_]+/status/([0-9]+)/?")
@@ -153,6 +160,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     args.handle = args.handle.removeprefix("@")
     if not re.fullmatch(r"[a-zA-Z0-9_]{1,15}", args.handle):
         parser.error("handle must contain 1–15 ASCII letters, digits, or underscores")
+    if args.handle.lower() in RESERVED_ROUTES:
+        parser.error(f"'{args.handle}' is a reserved X route; provide a profile handle")
     if args.max_scrolls < 0:
         parser.error("--max-scrolls must be non-negative")
     args.categories = list(dict.fromkeys(args.categories))
