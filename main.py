@@ -1,145 +1,173 @@
-"""
-This script scrapes tweets, replies, highlights, and likes from a specified
-Twitter profile using Playwright.
+"""Export rendered posts from one X profile using a local Chrome session."""
 
-It connects to an existing browser instance, navigates to each specified page,
-scrapes all content, and saves the results into category-specific files.
-"""
+import argparse
 import asyncio
-import os
 import logging
-from playwright.async_api import async_playwright, Page
+import re
+from dataclasses import dataclass
+from pathlib import Path
+from tempfile import mkdtemp
+from urllib.parse import urlsplit
 
-# --- Setup Logging ---
-# The format includes asctime, which adds a timestamp to every log message.
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(levelname)s - %(message)s',
-    handlers=[
-        logging.FileHandler("scraper.log", mode='w'), # Overwrite log file each run
-        logging.StreamHandler()
-    ]
-)
+from playwright.async_api import Error, Page, TimeoutError, async_playwright
 
-async def scrape_page_for_tweets(page: Page) -> list:
-    """Scrolls through a page, extracts tweet details, and returns them."""
-    logging.info(f"Scraping page: {page.url}")
-    
-    # --- Scrolling to load all content ---
-    logging.info("Starting scroll loop to load all content...")
-    last_height = await page.evaluate("document.body.scrollHeight")
-    while True:
-        await page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
-        await page.wait_for_timeout(2500) # Wait for content to load
-        new_height = await page.evaluate("document.body.scrollHeight")
-        if new_height == last_height:
-            logging.info("Finished scrolling. Reached bottom of the page.")
-            break
-        last_height = new_height
+LOG = logging.getLogger(__name__)
+CDP_ENDPOINT = "http://127.0.0.1:9222"
+CATEGORIES = {"posts": "", "replies": "/with_replies", "highlights": "/highlights", "likes": "/likes"}
+TIMEOUT_MS = 15_000
+CARD_SELECTOR = 'article[data-testid="tweet"]'
+STATUS_PATH = re.compile(r"/[a-zA-Z0-9_]+/status/([0-9]+)/?")
 
-    # --- Extracting tweet articles ---
-    logging.info("Extracting tweet details from the page...")
-    articles = await page.query_selector_all('article')
-    logging.info(f"Found {len(articles)} tweet articles on this page.")
-    
-    tweet_data = []
-    processed_count = 0
-    for article in articles:
-        processed_count += 1
-        time_element = await article.query_selector('time')
-        if not time_element:
-            logging.warning(f"Skipping article {processed_count}/{len(articles)} because it has no timestamp.")
-            continue
 
-        timestamp = await time_element.get_attribute('datetime')
-        text_element = await article.query_selector('div[lang]')
-        text = await text_element.inner_text() if text_element else ""
+@dataclass(frozen=True)
+class Post:
+    timestamp: str
+    text: str
 
-        tweet_data.append({
-            'text': text,
-            'timestamp': timestamp,
-        })
-        
-        if processed_count % 20 == 0:
-            logging.info(f"Extraction progress: Processed {processed_count}/{len(articles)} articles...")
 
-    logging.info(f"Finished processing {len(articles)} articles. Extracted {len(tweet_data)} valid tweets.")
-    return tweet_data
+async def scrape_posts(page: Page, max_scrolls: int) -> list[Post]:
+    cards = page.locator(CARD_SELECTOR)
+    try:
+        await cards.first.wait_for(state="attached", timeout=TIMEOUT_MS)
+    except TimeoutError:
+        return []
 
-def save_tweets(tweets: list, category: str):
-    """Saves a list of tweets into category-specific files."""
-    if not tweets:
-        logging.info(f"No new tweets to save for category '{category}'.")
-        return
+    posts: dict[str, Post] = {}
+    previous_height = None
+    idle = 0
+    for step in range(max_scrolls + 1):
+        count = len(posts)
+        for path, timestamp, body in await cards.evaluate_all(
+            """cards => cards.flatMap(card => {
+                const time = card.querySelector('time[datetime]');
+                const link = time?.closest('a[href]');
+                if (!link) return [];
+                const url = new URL(link.href);
+                if (url.origin !== 'https://x.com') return [];
+                const body = card.querySelector('[data-testid="tweetText"]');
+                return [[url.pathname, time.getAttribute('datetime'), body?.innerText ?? '']];
+            })"""
+        ):
+            match = STATUS_PATH.fullmatch(path)
+            if match and timestamp:
+                posts.setdefault(match[1], Post(timestamp, body))
 
-    logging.info(f"Saving {len(tweets)} tweets for category: {category}")
-    
-    long_tweet_dir = f"tweets/{category}_long"
-    if not os.path.exists(long_tweet_dir):
-        os.makedirs(long_tweet_dir)
-
-    short_tweets_list = []
-    long_tweets_count = 0
-
-    for tweet in tweets:
-        safe_timestamp = tweet['timestamp'].replace(':', '-').replace('T', '_').replace('Z', '')
-        content = f"Timestamp: {tweet['timestamp']}\n{tweet['text']}\n{'-'*20}\n"
-
-        if len(tweet['text']) > 280:
-            file_path = f"{long_tweet_dir}/long_tweet_{safe_timestamp}.txt"
-            with open(file_path, "w", encoding="utf-8") as f:
-                f.write(content)
-            long_tweets_count += 1
+        height, position, viewport = await page.evaluate(
+            "() => [document.documentElement.scrollHeight, window.scrollY, window.innerHeight]"
+        )
+        if height == previous_height and len(posts) == count and position + viewport >= height - 2:
+            idle += 1
         else:
-            short_tweets_list.append(content)
+            idle = 0
+        if idle >= 3:
+            break
+        if step == max_scrolls:
+            LOG.info("Reached the scroll limit (%d); the export may be incomplete.", max_scrolls)
+            break
+        previous_height = height
+        await page.evaluate("window.scrollBy(0, Math.max(1, Math.floor(window.innerHeight * 0.8)))")
+        await page.wait_for_timeout(1_000)
+    return list(posts.values())
 
-    if short_tweets_list:
-        with open(f"tweets/{category}_short.txt", "w", encoding="utf-8") as f:
-            f.writelines(short_tweets_list)
-    
-    logging.info(f"Saved {long_tweets_count} long tweets for '{category}'.")
-    logging.info(f"Saved {len(short_tweets_list)} short tweets for '{category}'.")
+
+def save_posts(posts: list[Post], category: str, directory: Path) -> None:
+    short_posts = []
+    long_directory = directory / f"{category}_long"
+    for index, post in enumerate(posts, 1):
+        content = f"Timestamp: {post.timestamp}\n{post.text}\n{'-' * 20}\n"
+        if len(post.text) > 280:
+            long_directory.mkdir(exist_ok=True)
+            (long_directory / f"long_tweet_{index:06}.txt").write_text(content, encoding="utf-8")
+        else:
+            short_posts.append(content)
+    if short_posts:
+        (directory / f"{category}_short.txt").write_text("".join(short_posts), encoding="utf-8")
 
 
-async def main():
-    """
-    Connects to a browser, navigates to different profile sections,
-    scrapes tweets, and saves them.
-    """
-    logging.info("Starting scraper...")
-    
-    profile_url = "https://x.com/Dr_Gingerballs"
-    urls_to_scrape = {
-        "posts": profile_url,
-        "replies": f"{profile_url}/with_replies",
-        "highlights": f"{profile_url}/highlights",
-        "likes": f"{profile_url}/likes"
-    }
-    
-    async with async_playwright() as p:
+def on_requested_tab(page: Page, expected_path: str) -> bool:
+    current_url = urlsplit(page.url)
+    return (
+        current_url.scheme == "https"
+        and current_url.netloc == "x.com"
+        and current_url.path.rstrip("/").lower() == expected_path.lower()
+    )
+
+
+async def export_profile(args: argparse.Namespace) -> int:
+    async with async_playwright() as playwright:
+        browser = await playwright.chromium.connect_over_cdp(CDP_ENDPOINT, timeout=TIMEOUT_MS)
+        if not browser.contexts:
+            LOG.error("Chrome has no browser context. Restart it with the documented profile.")
+            return 1
+
+        args.output.mkdir(parents=True, exist_ok=True)
+        directory = Path(mkdtemp(prefix="run-", dir=args.output))
+        LOG.info("Export directory: %s", directory)
+        page = await browser.contexts[0].new_page()
+        page.set_default_timeout(TIMEOUT_MS)
+        failed = False
         try:
-            browser = await p.chromium.connect_over_cdp("http://127.0.0.1:9222")
-            page = browser.contexts[0].pages[0]
-            logging.info("Successfully connected to existing browser.")
-        except Exception as e:
-            logging.error(f"Could not connect to browser. Is it running in debug mode? Error: {e}")
-            return
+            for category in args.categories:
+                expected_path = f"/{args.handle}{CATEGORIES[category]}"
+                try:
+                    response = await page.goto(
+                        f"https://x.com{expected_path}", wait_until="domcontentloaded"
+                    )
+                    if response is not None and not response.ok:
+                        LOG.warning("%s: HTTP %d.", category, response.status)
+                        failed = True
+                        continue
+                    if not on_requested_tab(page, expected_path):
+                        LOG.warning("%s: redirected off the requested tab. Check your X login.", category)
+                        failed = True
+                        continue
+                    posts = await scrape_posts(page, args.max_scrolls)
+                    if not on_requested_tab(page, expected_path):
+                        LOG.warning("%s: redirected off the requested tab. Check your X login.", category)
+                        failed = True
+                        continue
+                    if not posts:
+                        LOG.warning("%s: no posts found; the tab may be empty, unavailable or changed.", category)
+                        failed = True
+                        continue
+                    save_posts(posts, category, directory)
+                    LOG.info("%s: exported %d posts.", category, len(posts))
+                except (Error, OSError) as error:
+                    LOG.error("%s: export failed: %s", category, error)
+                    failed = True
+        finally:
+            await page.close()
+    return int(failed)
 
-        logging.info(f"Preparing to scrape {len(urls_to_scrape)} categories...")
-        for category, url in urls_to_scrape.items():
-            try:
-                logging.info(f"--- Starting category: {category} ---")
-                await page.goto(url)
-                await page.wait_for_timeout(3000)
-                
-                tweets_from_page = await scrape_page_for_tweets(page)
-                save_tweets(tweets_from_page, category)
-                logging.info(f"--- Finished category: {category} ---")
 
-            except Exception as e:
-                logging.error(f"Failed to scrape or save for category '{category}' at {url}. Error: {e}")
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("handle", help="X handle, with or without a leading @")
+    parser.add_argument(
+        "--categories", nargs="+", choices=tuple(CATEGORIES), default=list(CATEGORIES),
+        metavar="CATEGORY", help="tabs to export: %(choices)s (default: all four)",
+    )
+    parser.add_argument("--max-scrolls", type=int, default=100, help="scrolls per tab (default: %(default)s)")
+    parser.add_argument("--output", type=Path, default=Path("tweets"), help="parent directory for exports")
+    args = parser.parse_args(argv)
+    args.handle = args.handle.removeprefix("@")
+    if not re.fullmatch(r"[a-zA-Z0-9_]{1,15}", args.handle):
+        parser.error("handle must contain 1–15 ASCII letters, digits, or underscores")
+    if args.max_scrolls < 0:
+        parser.error("--max-scrolls must be non-negative")
+    args.categories = list(dict.fromkeys(args.categories))
+    return args
 
-    logging.info("Scraping complete.")
 
-if __name__ == '__main__':
-    asyncio.run(main())
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
+    try:
+        return asyncio.run(export_profile(args))
+    except (Error, OSError) as error:
+        LOG.error("Could not finish the export: %s", error)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

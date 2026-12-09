@@ -1,8 +1,16 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
 [project]
 name = "scrapper-x"
 version = "0.1.0"
-description = "Add your description here"
-requires-python = ">=3.14"
+description = "Export rendered posts from one X profile using a local Chrome session"
+readme = "README.md"
+requires-python = ">=3.10"
 dependencies = [
-    "playwright>=1.58.0",
+    "playwright==1.65.3",
 ]
+
+[tool.setuptools]
+py-modules = ["main"]
