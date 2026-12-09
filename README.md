@@ -1,77 +1,58 @@
-# Twitter Profile Scraper
+# X Profile Scraper
 
-This project provides a Python script to scrape a complete Twitter (X.com) profile, including their posts, replies, highlights, and likes. It uses Playwright to connect to a live browser session, ensuring it can handle dynamic, modern web pages that require logins.
+Export the posts that Chrome renders for one X (Twitter) profile. The script uses a dedicated local Chrome profile where you sign in yourself; it neither asks for nor stores your X credentials. It does not guarantee a complete history, extract media or expand truncated posts. Some tabs (notably likes) may be empty or unavailable to your account. Use it only for content you're authorized to access and in accordance with X's terms.
 
-The script is designed to be robust, with detailed logging and a structured output format.
+## Setup
 
-## Features
+Install Python 3.10 or newer and an up-to-date Google Chrome. In the repository, create a virtual environment and install the pinned Playwright dependency:
 
-- **Comprehensive Scraping**: Gathers data from the user's main timeline, replies, highlights, and likes.
-- **Login-Friendly**: Connects to an existing browser session, allowing you to manually log in first.
-- **Structured Output**: Saves tweets into separate, clearly-labeled files based on their category (posts, replies, etc.).
-- **Detailed Logging**: Provides real-time feedback on the scraping process and creates a `scraper.log` file for review.
-- **Smart Filtering**: Ignores tweets that don't have a timestamp, ensuring data quality.
+```sh
+python -m venv .venv
+# Linux/macOS:
+source .venv/bin/activate
+# Windows PowerShell: .\.venv\Scripts\Activate.ps1
+python -m pip install .
+```
 
-## How to Use This Script: A Step-by-Step Workflow
+The exporter connects to installed Chrome; you don't need to download Playwright's browsers to run it.
 
-Follow these instructions to set up and run the scraper from scratch.
+## Start dedicated Chrome
 
-### Step 1: Initial Project Setup
+On Windows, run `./launch_chrome.ps1` in PowerShell. It opens a separate Chrome profile under `%LOCALAPPDATA%\scrapper-x`.
 
-First, you need to set up the Python environment and install the required packages.
+On Linux, use:
 
-1.  **Install Python**: Ensure you have Python 3.8 or newer installed on your system.
-2.  **Create a Virtual Environment**: Open a terminal in the project directory and run:
-    ```bash
-    python -m venv .venv
-    ```
-3.  **Activate the Virtual Environment**:
-    - On Windows: `.\.venv\Scripts\activate`
-    - On macOS/Linux: `source .venv/bin/activate`
-4.  **Install Dependencies**: Install the necessary packages from the `requirements.txt` file.
-    ```bash
-    pip install -r requirements.txt
-    ```
-5.  **Install Playwright Browsers**: This is a one-time setup that downloads the browser binaries Playwright needs.
-    ```bash
-    playwright install
-    ```
+```sh
+google-chrome --remote-debugging-address=127.0.0.1 --remote-debugging-port=9222 \
+  --user-data-dir="$HOME/.local/share/scrapper-x/chrome-profile"
+```
 
-### Step 2: Launching the Browser in Debug Mode
+On macOS, use:
 
-To allow the script to connect to your browser, you must launch it in a special debug mode.
+```sh
+"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
+  --remote-debugging-address=127.0.0.1 --remote-debugging-port=9222 \
+  --user-data-dir="$HOME/Library/Application Support/scrapper-x/chrome-profile"
+```
 
-1.  **IMPORTANT: Close All Chrome Windows**: Before proceeding, make sure every Google Chrome window is closed. For best results, open your system's Task Manager or Activity Monitor and end any lingering `chrome.exe` or `Google Chrome` processes.
-2.  **Run the Launch Script**: This project includes a helper script to do this for you. In your terminal, run:
-    ```powershell
-    # On Windows (using PowerShell)
-    .\launch_chrome.ps1
-    ```
-    This will open a new, clean Chrome window that is ready for the scraper to connect to.
+You don’t need to close your regular Chrome windows. In the dedicated window, sign in at [x.com/login](https://x.com/login). Debugging permits local processes to control this browser and access its session, so never expose port 9222 or use your everyday Chrome profile. Close the dedicated instance after exporting; the profile retains the session on disk until you sign out or remove it.
 
-### Step 3: Log In to Twitter (X.com)
+## Export
 
-In the new Chrome window that just opened, navigate to `https://x.com/login` and log in with your account. This is a crucial step.
+```sh
+python main.py @example --categories posts replies --max-scrolls 40
+```
 
-### Step 4: Run the Scraper
+- Pass a handle, not a URL. By default the script attempts `posts`, `replies`, `highlights` and `likes`. To avoid unavailable tabs, select only those you can view.
+- The script opens and closes only its own tab. It collects each post once per category while scrolling. The default limit is 100 scrolls per category; use `0` to collect only the initially rendered cards.
+- Each invocation that connects successfully gets a fresh `tweets/run-…/` directory (or use `--output PATH` for a different parent). A category can produce `posts_short.txt` and `posts_long/long_tweet_XXXXXX.txt`, for example. Long text means more than 280 Python characters. Keep these files private if they contain nonpublic posts.
+- Exit status `0` means each selected tab yielded posts; `1` means the connection or at least one tab failed or yielded no posts (other tabs can still be saved). Exit status `2` means invalid arguments. Check the console for warnings including redirects, unavailable tabs, and a stopped scroll at the configured limit.
 
-Once you are logged in, you can run the main Python script.
+## Tests
 
-1.  **Navigate to the Target Profile**: In the same browser window, go to the profile you want to scrape (e.g., `https://x.com/Dr_Gingerballs`).
-2.  **Run the Python Script**: Go back to your IDE or terminal (which should still have the virtual environment active) and run the main script:
-    ```bash
-    python main.py
-    ```
-3.  **Monitor the Progress**: You will see detailed logs in your terminal as the script connects to the browser, navigates to the different categories (posts, replies, etc.), scrolls, and saves the data.
+```sh
+python -m playwright install chromium
+python -m unittest discover -s tests -v
+```
 
-### Step 5: Check the Output
-
-Once the script finishes, you will find the scraped data in the `tweets/` directory. The files will be organized by category and length, for example:
-
-- `tweets/posts_short.txt`
-- `tweets/posts_long/`
-- `tweets/replies_short.txt`
-- `tweets/replies_long/`
-- ...and so on.
-
-A detailed log file named `scraper.log` will also be available in the root directory for you to review the entire process.
+Tests use local HTML and mock profile navigation; they do not need an X account or contact X. To use an existing Chromium-compatible browser instead of downloading one, set `TEST_CHROMIUM_EXECUTABLE` to the executable path.
