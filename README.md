@@ -1,5 +1,7 @@
 # X Profile Scraper
 
+[![Tests](https://github.com/sumoward/scrapper_x/actions/workflows/tests.yml/badge.svg)](https://github.com/sumoward/scrapper_x/actions/workflows/tests.yml) [![Python](https://img.shields.io/badge/Python-Selenium-3776ab.svg)](pyproject.toml)
+
 Export the posts that Chrome renders for one X (Twitter) profile. The script uses a dedicated local Chrome profile where you sign in yourself; it neither asks for nor stores your X credentials. It does not guarantee a complete history, extract media or expand truncated posts. Some tabs (notably likes) may be empty or unavailable to your account. Use it only for content you're authorized to access and in accordance with X's terms.
 
 ## Setup
