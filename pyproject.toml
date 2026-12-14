@@ -9,7 +9,7 @@ description = "Export rendered posts from one X profile using a local Chrome ses
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
-    "playwright==1.65.3",
+    "playwright==1.66.0",
 ]
 
 [tool.setuptools]
