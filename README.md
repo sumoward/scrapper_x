@@ -58,3 +58,14 @@ python -m unittest discover -s tests -v
 ```
 
 Tests use local HTML and mock profile navigation; they do not need an X account or contact X. To use an existing Chromium-compatible browser instead of downloading one, set `TEST_CHROMIUM_EXECUTABLE` to the executable path.
+
+## Documentation
+
+- [Project wiki](https://github.com/sumoward/scrapper_x/wiki)
+- [Contributing](CONTRIBUTING.md)
+- [Security policy](SECURITY.md)
+- [Code of conduct](CODE_OF_CONDUCT.md)
+
+## Licence
+
+MIT — see [LICENSE](LICENSE).
